@@ -32,6 +32,10 @@ struct us_loop_t {
 
     uv_prepare_t *uv_pre;
     uv_check_t *uv_check;
+
+    /* Readable sockets of this loop turn, served in the check phase */
+    struct us_ready_entry *ready;
+    unsigned int ready_n, ready_cap, ready_turn;
 };
 
 // it is no longer valid to cast a pointer to us_poll_t to a pointer of uv_poll_t
@@ -40,6 +44,9 @@ struct us_poll_t {
     uv_poll_t *uv_p;
     LIBUS_SOCKET_DESCRIPTOR fd;
     unsigned char poll_type;
+    /* CPU the peer's packets arrive on (SO_INCOMING_CPU), refreshed every 1024 reads */
+    unsigned short reads;
+    int cpu;
 };
 
 #endif // LIBUV_H
