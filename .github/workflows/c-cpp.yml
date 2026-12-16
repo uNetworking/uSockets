@@ -43,7 +43,7 @@ jobs:
     - name: build examples
       run: CFLAGS=-I$(brew --prefix libuv)/include LDFLAGS=-L$(brew --prefix libuv)/lib WITH_LIBUV=1 WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test
 
   test_macos_kqueue:
 
@@ -55,7 +55,7 @@ jobs:
     - name: build examples
       run: WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test
 
   test_linux_libuv:
 
@@ -69,7 +69,7 @@ jobs:
     - name: build examples
       run: WITH_LIBUV=1 WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test
 
   test_linux_epoll:
 
@@ -81,4 +81,4 @@ jobs:
     - name: build examples
       run: WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test

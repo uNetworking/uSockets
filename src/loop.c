@@ -32,6 +32,7 @@ void us_internal_loop_data_init(struct us_loop_t *loop, void (*wakeup_cb)(struct
     loop->data.closed_head = 0;
     loop->data.low_prio_head = 0;
     loop->data.low_prio_budget = 0;
+    loop->data.listen_paused = 0;
 
     loop->data.pre_cb = pre_cb;
     loop->data.post_cb = post_cb;
@@ -79,6 +80,31 @@ void us_internal_loop_unlink(struct us_loop_t *loop, struct us_socket_context_t 
             context->next->prev = context->prev;
         }
     }
+}
+
+/* A failed accept leaves the connection in the backlog, so the listen socket stays readable and the loop
+ * would spin. Stop polling it until a socket closes or the next timer sweep. */
+static void us_internal_pause_listen_socket(struct us_loop_t *loop, struct us_listen_socket_t *ls) {
+    us_poll_change(&ls->s.p, loop, 0);
+#ifdef LIBUS_USE_LIBUV
+    /* A uv_poll_t without events does not keep the loop alive, the sweep timer has to */
+    uv_ref((uv_handle_t *) ((struct us_internal_callback_t *) loop->data.sweep_timer + 1));
+#endif
+    loop->data.listen_paused = 1;
+}
+
+static void us_internal_resume_listen_sockets(struct us_loop_t *loop) {
+    for (struct us_socket_context_t *context = loop->data.head; context; context = context->next) {
+        for (struct us_socket_t *s = (struct us_socket_t *) context->head_listen_sockets; s; s = s->next) {
+            if (!us_poll_events(&s->p)) {
+                us_poll_change(&s->p, loop, LIBUS_SOCKET_READABLE);
+            }
+        }
+    }
+#ifdef LIBUS_USE_LIBUV
+    uv_unref((uv_handle_t *) ((struct us_internal_callback_t *) loop->data.sweep_timer + 1));
+#endif
+    loop->data.listen_paused = 0;
 }
 
 /* This functions should never run recursively */
@@ -171,11 +197,19 @@ void us_internal_free_closed_sockets(struct us_loop_t *loop) {
             s = next;
         }
         loop->data.closed_head = 0;
+
+        if (loop->data.listen_paused) {
+            us_internal_resume_listen_sockets(loop);
+        }
     }
 }
 
 void sweep_timer_cb(struct us_internal_callback_t *cb) {
     us_internal_timer_sweep(cb->loop);
+
+    if (cb->loop->data.listen_paused) {
+        us_internal_resume_listen_sockets(cb->loop);
+    }
 }
 
 long long us_loop_iteration_number(struct us_loop_t *loop) {
@@ -268,12 +302,10 @@ void us_internal_dispatch_ready_poll(struct us_poll_t *p, int error, int events)
 
                 LIBUS_SOCKET_DESCRIPTOR client_fd = bsd_accept_socket(us_poll_fd(p), &addr);
                 if (client_fd == LIBUS_SOCKET_ERROR) {
-                    /* Todo: start timer here */
-
+                    if (bsd_out_of_resources()) {
+                        us_internal_pause_listen_socket(us_socket_context(0, &listen_socket->s)->loop, listen_socket);
+                    }
                 } else {
-
-                    /* Todo: stop timer if any */
-
                     do {
                         struct us_socket_context_t *context = us_socket_context(0, &listen_socket->s);
                         /* See if we want to export the FD or keep it here (this event can be unset) */

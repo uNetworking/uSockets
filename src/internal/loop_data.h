@@ -31,6 +31,8 @@ struct us_internal_loop_data_t {
     struct us_socket_t *closed_head;
     struct us_socket_t *low_prio_head;
     int low_prio_budget;
+    /* Set while listen sockets are not polled, see us_internal_pause_listen_socket */
+    int listen_paused;
     /* We do not care if this flips or not, it doesn't matter */
     long long iteration_nr;
 };
