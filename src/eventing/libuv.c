@@ -21,10 +21,80 @@
 
 #ifdef LIBUS_USE_LIBUV
 
+#ifdef __linux
+#include <sys/socket.h>
+#ifdef SO_INCOMING_CPU
+#define LIBUS_SERVE_BY_PEER_CPU
+#endif
+#endif
+
+#ifdef LIBUS_SERVE_BY_PEER_CPU
+
+/* Readable sockets are served in the check phase, grouped by the CPU the peer's packets
+ * arrive on. A peer thread with many connections then gets its replies back to back and
+ * wakes once, a wake-up we pay in our send(). We keep the uv_poll_t, it does not move
+ * when us_poll_resize reallocs the socket. */
+struct us_ready_entry {
+    unsigned long long key;
+    uv_poll_t *uv_p;
+};
+
+static int ready_cmp(const void *a, const void *b) {
+    unsigned long long x = ((const struct us_ready_entry *) a)->key, y = ((const struct us_ready_entry *) b)->key;
+    return x < y ? -1 : x > y;
+}
+
+/* uv_poll_t->data always (except for most times after calling us_poll_stop) points to the us_poll_t */
+static void poll_cb(uv_poll_t *p, int status, int events) {
+    struct us_poll_t *poll = (struct us_poll_t *) p->data;
+    if (status >= 0 && events == UV_READABLE && us_internal_poll_type(poll) == POLL_TYPE_SOCKET) {
+        struct us_loop_t *loop = ((struct us_socket_t *) poll)->context->loop;
+        if ((poll->reads++ & 1023) == 0) {
+            socklen_t len = sizeof(poll->cpu);
+            if (getsockopt(poll->fd, SOL_SOCKET, SO_INCOMING_CPU, &poll->cpu, &len)) {
+                poll->cpu = 0;
+            }
+        }
+        if (loop->ready_n == loop->ready_cap) {
+            loop->ready_cap = loop->ready_cap ? loop->ready_cap * 2 : 256;
+            loop->ready = realloc(loop->ready, loop->ready_cap * sizeof(struct us_ready_entry));
+        }
+        loop->ready[loop->ready_n].key = ((unsigned long long) (unsigned int) poll->cpu << 32) | (unsigned int) poll->fd;
+        loop->ready[loop->ready_n++].uv_p = p;
+        return;
+    }
+    us_internal_dispatch_ready_poll(poll, status < 0, events);
+}
+
+static void serve_ready(struct us_loop_t *loop) {
+    struct us_ready_entry *ready = loop->ready;
+    unsigned int n = loop->ready_n;
+    if (n > 1) {
+        /* Rotate the leading CPU group per turn */
+        unsigned int rot = loop->ready_turn++;
+        for (unsigned int i = 0; i < n; i++) {
+            unsigned int cpu = (unsigned int) (ready[i].key >> 32);
+            ready[i].key = ((unsigned long long) ((cpu - rot) & 0xffff) << 32) | (ready[i].key & 0xffffffffu);
+        }
+        qsort(ready, n, sizeof(struct us_ready_entry), ready_cmp);
+    }
+    for (unsigned int i = 0; i < n; i++) {
+        /* data is 0 once us_poll_stop ran, the uv_poll_t itself is freed only after this phase */
+        struct us_poll_t *poll = (struct us_poll_t *) ready[i].uv_p->data;
+        if (poll && (us_poll_events(poll) & LIBUS_SOCKET_READABLE) && us_internal_poll_type(poll) == POLL_TYPE_SOCKET) {
+            us_internal_dispatch_ready_poll(poll, 0, UV_READABLE);
+        }
+    }
+    loop->ready_n = 0;
+}
+#else
 /* uv_poll_t->data always (except for most times after calling us_poll_stop) points to the us_poll_t */
 static void poll_cb(uv_poll_t *p, int status, int events) {
     us_internal_dispatch_ready_poll((struct us_poll_t *) p->data, status < 0, events);
 }
+
+static void serve_ready(struct us_loop_t *loop) {}
+#endif
 
 static void prepare_cb(uv_prepare_t *p) {
     struct us_loop_t *loop = p->data;
@@ -34,6 +104,7 @@ static void prepare_cb(uv_prepare_t *p) {
 /* Note: libuv timers execute AFTER the post callback */
 static void check_cb(uv_check_t *p) {
     struct us_loop_t *loop = p->data;
+    serve_ready(loop);
     us_internal_loop_post(loop);
 }
 
@@ -67,6 +138,8 @@ static void async_cb(uv_async_t *a) {
 void us_poll_init(struct us_poll_t *p, LIBUS_SOCKET_DESCRIPTOR fd, int poll_type) {
     p->poll_type = poll_type;
     p->fd = fd;
+    p->reads = 0;
+    p->cpu = 0;
 }
 
 void us_poll_free(struct us_poll_t *p, struct us_loop_t *loop) {
@@ -136,6 +209,8 @@ struct us_loop_t *us_create_loop(void *hint, void (*wakeup_cb)(struct us_loop_t 
 
     loop->uv_loop = hint ? hint : uv_loop_new();
     loop->is_default = hint != 0;
+    loop->ready = 0;
+    loop->ready_n = loop->ready_cap = loop->ready_turn = 0;
 
     loop->uv_pre = malloc(sizeof(uv_prepare_t));
     uv_prepare_init(loop->uv_loop, loop->uv_pre);
@@ -174,6 +249,7 @@ void us_loop_free(struct us_loop_t *loop) {
     uv_close((uv_handle_t *) loop->uv_check, close_cb_free);
 
     us_internal_loop_data_free(loop);
+    free(loop->ready);
 
     // we need to run the loop one last round to call all close callbacks
     // we cannot do this if we do not own the loop, default
