@@ -3,9 +3,10 @@
 #include <libusockets.h>
 #include <stdio.h>
 
-#ifdef _WIN32
+/* Windows has no setrlimit, and macOS drops the connection when accept fails, so it does not spin */
+#if defined(_WIN32) || defined(__APPLE__)
 int main() {
-    printf("SKIPPED: needs setrlimit\n");
+    printf("SKIPPED\n");
     return 0;
 }
 #else
