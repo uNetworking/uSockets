@@ -10,6 +10,7 @@ jobs:
 
   test_windows_libuv:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v2
       - uses: ilammy/msvc-dev-cmd@v1
@@ -33,6 +34,7 @@ jobs:
   test_macos_libuv:
 
     runs-on: macos-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v2
@@ -46,6 +48,7 @@ jobs:
   test_macos_kqueue:
 
     runs-on: macos-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v2
@@ -57,6 +60,7 @@ jobs:
   test_linux_libuv:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v2
@@ -65,15 +69,16 @@ jobs:
     - name: build examples
       run: WITH_LIBUV=1 WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test
 
   test_linux_epoll:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v2
     - name: build examples
       run: WITH_ASAN=1 make examples
     - name: run test
-      run: ./hammer_test && ./hammer_test_unix
+      run: ./hammer_test && ./hammer_test_unix && ./accept_limit_test

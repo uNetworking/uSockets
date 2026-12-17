@@ -463,6 +463,15 @@ int bsd_would_block() {
 #endif
 }
 
+int bsd_out_of_resources() {
+#ifdef _WIN32
+    int err = WSAGetLastError();
+    return err == WSAEMFILE || err == WSAENOBUFS;
+#else
+    return errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM;
+#endif
+}
+
 // return LIBUS_SOCKET_ERROR or the fd that represents listen socket
 // listen both on ipv6 and ipv4
 LIBUS_SOCKET_DESCRIPTOR bsd_create_listen_socket(const char *host, int port, int options) {
