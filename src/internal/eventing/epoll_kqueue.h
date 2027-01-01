@@ -52,6 +52,9 @@ struct us_loop_t {
     /* The list of ready polls */
 #ifdef LIBUS_USE_EPOLL
     struct epoll_event ready_polls[1024];
+
+    /* The peer CPU whose sockets went first in the last iteration */
+    unsigned int first_cpu;
 #else
     struct kevent ready_polls[1024];
 #endif
@@ -62,6 +65,10 @@ struct us_poll_t {
         signed int fd : 28; // we could have this unsigned if we wanted to, -1 should never be used
         unsigned int poll_type : 4;
     } state;
+#ifdef LIBUS_USE_EPOLL
+    /* In the padding: the CPU the peer's packets arrive on, and how many times we were ready */
+    unsigned int cpu, ready_count;
+#endif
 };
 
 #endif // EPOLL_KQUEUE_H
