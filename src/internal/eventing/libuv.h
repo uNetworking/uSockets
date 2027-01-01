@@ -35,7 +35,10 @@ struct us_loop_t {
 
     /* Readable sockets of this loop turn, served in the check phase */
     struct us_ready_entry *ready;
-    unsigned int ready_n, ready_cap, ready_turn;
+    unsigned int ready_n, ready_cap;
+
+    /* The peer CPU whose sockets went first in the last turn */
+    unsigned int first_cpu;
 };
 
 // it is no longer valid to cast a pointer to us_poll_t to a pointer of uv_poll_t

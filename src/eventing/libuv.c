@@ -70,13 +70,13 @@ static void serve_ready(struct us_loop_t *loop) {
     struct us_ready_entry *ready = loop->ready;
     unsigned int n = loop->ready_n;
     if (n > 1) {
-        /* Rotate the leading CPU group per turn */
-        unsigned int rot = loop->ready_turn++;
+        /* The CPU group after the one that went first last time goes first now */
         for (unsigned int i = 0; i < n; i++) {
             unsigned int cpu = (unsigned int) (ready[i].key >> 32);
-            ready[i].key = ((unsigned long long) ((cpu - rot) & 0xffff) << 32) | (ready[i].key & 0xffffffffu);
+            ready[i].key = ((unsigned long long) ((cpu - loop->first_cpu - 1) & 0xffff) << 32) | (ready[i].key & 0xffffffffu);
         }
         qsort(ready, n, sizeof(struct us_ready_entry), ready_cmp);
+        loop->first_cpu += (unsigned int) (ready[0].key >> 32) + 1;
     }
     for (unsigned int i = 0; i < n; i++) {
         /* data is 0 once us_poll_stop ran, the uv_poll_t itself is freed only after this phase */
@@ -210,7 +210,7 @@ struct us_loop_t *us_create_loop(void *hint, void (*wakeup_cb)(struct us_loop_t 
     loop->uv_loop = hint ? hint : uv_loop_new();
     loop->is_default = hint != 0;
     loop->ready = 0;
-    loop->ready_n = loop->ready_cap = loop->ready_turn = 0;
+    loop->ready_n = loop->ready_cap = loop->first_cpu = 0;
 
     loop->uv_pre = malloc(sizeof(uv_prepare_t));
     uv_prepare_init(loop->uv_loop, loop->uv_pre);
