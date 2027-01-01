@@ -115,6 +115,11 @@ struct us_socket_t *perform_random_operation(struct us_socket_t *s) {
             // to receive on writable event - could it be that we get stuck if the other end is closed?
             // no because, if we do not get ack in time we will timeout after some time
             us_socket_write(SSL, s, (char *) long_buffer, rand() % long_length, 0);
+
+            /* A shut down socket does not write, and adopting it cleared its timeout, so set it again */
+            if (us_socket_is_shut_down(SSL, s)) {
+                us_socket_timeout(SSL, s, 16);
+            }
         }
         break;
         case 3: {
@@ -333,6 +338,11 @@ struct us_socket_t *on_http_socket_open(struct us_socket_t *s, int is_client, ch
 
 struct us_socket_t *on_web_socket_timeout(struct us_socket_t *s) {
     assume_state(s, 0);
+
+    /* Can be stuck in FIN_WAIT_2, see on_http_socket_timeout */
+    if (us_socket_is_shut_down(SSL, s)) {
+        return us_socket_close(SSL, s, 0, 0);
+    }
 
     return perform_random_operation(s);
 }
