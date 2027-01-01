@@ -18,6 +18,7 @@
 #include "libusockets.h"
 #include "internal/internal.h"
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(LIBUS_USE_EPOLL) || defined(LIBUS_USE_KQUEUE)
 
@@ -25,6 +26,8 @@
 #include <unistd.h>
 
 #ifdef LIBUS_USE_EPOLL
+#include <sys/socket.h>
+
 #define GET_READY_POLL(loop, index) (struct us_poll_t *) loop->ready_polls[index].data.ptr
 #define SET_READY_POLL(loop, index, poll) loop->ready_polls[index].data.ptr = poll
 #else
@@ -61,6 +64,10 @@ void *us_poll_ext(struct us_poll_t *p) {
 void us_poll_init(struct us_poll_t *p, LIBUS_SOCKET_DESCRIPTOR fd, int poll_type) {
     p->state.fd = fd;
     p->state.poll_type = poll_type;
+#ifdef LIBUS_USE_EPOLL
+    p->cpu = 0;
+    p->ready_count = 0;
+#endif
 }
 
 int us_poll_events(struct us_poll_t *p) {
@@ -102,6 +109,7 @@ struct us_loop_t *us_create_loop(void *hint, void (*wakeup_cb)(struct us_loop_t 
 
 #ifdef LIBUS_USE_EPOLL
     loop->fd = epoll_create1(EPOLL_CLOEXEC);
+    loop->first_cpu = 0;
 #else
     loop->fd = kqueue();
 #endif
@@ -109,6 +117,63 @@ struct us_loop_t *us_create_loop(void *hint, void (*wakeup_cb)(struct us_loop_t 
     us_internal_loop_data_init(loop, wakeup_cb, pre_cb, post_cb);
     return loop;
 }
+
+#ifdef LIBUS_USE_EPOLL
+#ifdef SO_INCOMING_CPU
+static int compare_keys(const void *a, const void *b) {
+    unsigned int x = *(const unsigned int *) a, y = *(const unsigned int *) b;
+    return (x > y) - (x < y);
+}
+
+/* Groups the ready sockets by the CPU the peer's packets arrive on. A peer thread then gets its replies back
+ * to back and wakes once, a wake-up we pay in our send(). The group that goes first changes every iteration. */
+static void group_ready_polls(struct us_loop_t *loop) {
+    struct epoll_event polls[1024];
+    unsigned int keys[1024], first_group = 0, last_key = 0;
+    int n = loop->num_ready_polls, sorted = 1;
+
+    /* Two sockets are always back to back */
+    if (n < 3) {
+        return;
+    }
+
+    for (int i = 0; i < n; i++) {
+        struct us_poll_t *p = GET_READY_POLL(loop, i);
+
+        /* Listen sockets, timers and wakeups go first */
+        unsigned int group = 0;
+        if (us_internal_poll_type(p) == POLL_TYPE_SOCKET) {
+            /* The peer can move to another CPU, so we ask again now and then */
+            if ((p->ready_count++ & 1023) == 0) {
+                int cpu = 0;
+                socklen_t len = sizeof(cpu);
+                getsockopt(p->state.fd, SOL_SOCKET, SO_INCOMING_CPU, &cpu, &len);
+                p->cpu = (unsigned int) cpu;
+            }
+            group = 1 + ((p->cpu - loop->first_cpu - 1) & 0xffff);
+            if (!first_group || group < first_group) {
+                first_group = group;
+            }
+        }
+
+        keys[i] = group << 10 | (unsigned int) i;
+        sorted &= keys[i] >= last_key;
+        last_key = keys[i];
+    }
+    loop->first_cpu = (loop->first_cpu + first_group) & 0xffff;
+
+    if (!sorted) {
+        qsort(keys, n, sizeof(keys[0]), compare_keys);
+        memcpy(polls, loop->ready_polls, n * sizeof(polls[0]));
+        for (int i = 0; i < n; i++) {
+            loop->ready_polls[i] = polls[keys[i] & 1023];
+        }
+    }
+}
+#else
+static void group_ready_polls(struct us_loop_t *loop) {}
+#endif
+#endif
 
 void us_loop_run(struct us_loop_t *loop) {
     us_loop_integrate(loop);
@@ -121,6 +186,7 @@ void us_loop_run(struct us_loop_t *loop) {
         /* Fetch ready polls */
 #ifdef LIBUS_USE_EPOLL
         loop->num_ready_polls = epoll_wait(loop->fd, loop->ready_polls, 1024, -1);
+        group_ready_polls(loop);
 #else
         loop->num_ready_polls = kevent(loop->fd, NULL, 0, loop->ready_polls, 1024, NULL);
 #endif
